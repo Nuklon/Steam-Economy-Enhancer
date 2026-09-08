@@ -97,26 +97,16 @@
 
     const currencyCode = unsafeWindow.GetCurrencyCode(currencyId);
 
-    // Currencies affected by the December 2025 Steam Market rule changes.
-    // These currencies use round instead of floor.
-    // Reference: https://steamcommunity.com/groups/community_market/discussions/0/682988196226679356
-    // Alternative approach: Check currency code instead of ID for better reliability
-    const CURRENCY_CODES_TO_ROUND = [
-        'JPY',  // Japanese Yen (unit: 1)
-        'IDR',  // Indonesian Rupiah (unit: 1)
-        'UAH',  // Ukrainian Hryvnia (unit: 1)
-        'CLP',  // Chilean Peso (unit: 1)
-        'COP',  // Colombian Peso (unit: 1)
-        'TWD',  // New Taiwan Dollar (unit: 1)
-        'KZT',  // Kazakhstani Tenge (unit: 1)
-        'CRC',  // Costa Rican Colón (unit: 5)
-        'UYU',  // Uruguayan Peso (unit: 1)
-        'KRW',  // South Korean Won (unit: 10)
-        'VND',  // Vietnamese Dong (unit: 500)
-    ];
+    // Use account currency increment for price step in settings
+    const currencyIncrement =
+        isLoggedIn &&
+            market != null &&
+            market.walletInfo != null &&
+            market.walletInfo.wallet_currency_increment != null
+            ? parseInt(market.walletInfo.wallet_currency_increment)
+            : 1;
 
-    // Check if the current currency uses round for fees.
-    const useRound = CURRENCY_CODES_TO_ROUND.includes(currencyCode);
+    const currencyStep = (currencyIncrement / 100).toString();
 
     function SteamMarket(appContext, inventoryUrl, walletInfo) {
         this.appContext = appContext;
@@ -445,6 +435,7 @@
         if (typeof orderbook === 'undefined' ||
             orderbook == null ||
             orderbook.lowest_sell_order == null ||
+            orderbook.lowest_sell_order <= 0 ||
             orderbook.sell_order_graph == null) {
             return 0;
         }
@@ -483,7 +474,7 @@
     }
 
     function calculateBuyOrderPriceBeforeFees(orderbook) {
-        if (typeof orderbook === 'undefined') {
+        if (orderbook == null || orderbook.highest_buy_order == null || orderbook.highest_buy_order <= 0) {
             return 0;
         }
 
@@ -530,11 +521,8 @@
         calculatedPrice = clamp(calculatedPrice, minPriceBeforeFees, maxPriceBeforeFees);
 
         // In case there's a buy order higher than the calculated price.
-        if (!shouldUseHistory && typeof orderbook !== 'undefined' && orderbook != null && orderbook.highest_buy_order != null) {
-            const buyOrderPrice = market.getPriceBeforeFees(orderbook.highest_buy_order);
-            if (buyOrderPrice > calculatedPrice) {
-                calculatedPrice = buyOrderPrice;
-            }
+        if (!shouldUseHistory && buyPrice > calculatedPrice) {
+            calculatedPrice = buyPrice;
         }
 
         return calculatedPrice;
@@ -971,9 +959,7 @@
         }
 
         price = Math.round(price);
-        const feeInfo = CalculateFeeAmount(price, publisherFee, this.walletInfo);
-
-        return (price > feeInfo.fees) ? price - feeInfo.fees : 1;
+        return GetItemPriceFromTotal(price, this.walletInfo, publisherFee);
     };
 
     // Calculate the buyer price from the seller price
@@ -1146,53 +1132,82 @@
         return false;
     }
 
+    function ToValidMarketPrice(nPrice, rgWallet) {
+        rgWallet = rgWallet || (typeof unsafeWindow !== 'undefined' ? unsafeWindow.g_rgWalletInfo : null) || {};
+        const nFloor = parseInt(rgWallet['wallet_market_minimum'] ?? 1);
+        const nIncrement = parseInt(rgWallet['wallet_currency_increment'] ?? 1);
+
+        if (nPrice <= nFloor) {
+            return nFloor;
+        }
+        if (nPrice <= nIncrement) {
+            return nIncrement;
+        }
+        if (nIncrement > 1) {
+            const dAmount = nPrice / nIncrement;
+            const dSign = dAmount < 0 ? -1 : 1;
+            return (dSign * Math.floor(Math.abs(dAmount) + 0.5)) * nIncrement;
+        }
+        return nPrice;
+    }
+
+    function CalculateFee(base_amt, pct, rgWallet) {
+        if (pct > 0) {
+            return ToValidMarketPrice(Math.floor(base_amt * pct), rgWallet);
+        }
+        return 0;
+    }
+
+    function GetTotalWithFees(base_amt, ppct, spct, rgWallet) {
+        rgWallet = rgWallet || (typeof unsafeWindow !== 'undefined' ? unsafeWindow.g_rgWalletInfo : null) || {};
+        const nBase = ToValidMarketPrice(base_amt, rgWallet);
+        const nPubFee = CalculateFee(base_amt, ppct, rgWallet);
+        const nSteamFee = CalculateFee(base_amt, spct, rgWallet);
+        return nBase + nPubFee + nSteamFee;
+    }
+
+    function GetItemPriceFromTotal(nTotal, rgWallet, customPublisherFee) {
+        rgWallet = rgWallet || (typeof unsafeWindow !== 'undefined' ? unsafeWindow.g_rgWalletInfo : null) || {};
+        const ppct = customPublisherFee != null ? parseFloat(customPublisherFee) : parseFloat(rgWallet['wallet_publisher_fee_percent_default'] ?? 0.10);
+        const spct = parseFloat(rgWallet['wallet_fee_percent'] ?? 0.05);
+        const nIncrement = parseInt(rgWallet['wallet_currency_increment'] ?? 1);
+        const nFloor = parseInt(rgWallet['wallet_market_minimum'] ?? 1);
+
+        const nInitialGuess = Math.floor(nTotal / (1.0 + ppct + spct));
+        const nMaxBase = nTotal - (2 * nFloor);
+
+        // we are at or under the right guess now
+        let nBase = ToValidMarketPrice(Math.min(nInitialGuess, nMaxBase), rgWallet);
+
+        for (let i = 0; i < 3; i++) {
+            const nCalculated = GetTotalWithFees(nBase, ppct, spct, rgWallet);
+            if (nCalculated === nTotal) {
+                return nBase;
+            }
+            if (nCalculated < nTotal) {
+                nBase += nIncrement;
+            } else {
+                nBase -= nIncrement;
+                break;
+            }
+        }
+
+        return Math.max(nFloor, nBase);
+    }
+
     function CalculateFeeAmount(amount, publisherFee, walletInfo) {
         if (walletInfo == null || !walletInfo['wallet_fee']) {
             return {
-                fees: 0
+                steam_fee: 0,
+                publisher_fee: 0,
+                fees: 0,
+                amount: amount
             };
         }
 
-        publisherFee = publisherFee == null ? 0 : publisherFee;
-        // Since CalculateFeeAmount has a Math.floor, we could be off a cent or two. Let's check:
-        let iterations = 0; // shouldn't be needed, but included to be sure nothing unforseen causes us to get stuck
-        let nEstimatedAmountOfWalletFundsReceivedByOtherParty =
-            parseInt((amount - parseInt(walletInfo['wallet_fee_base'])) /
-                (parseFloat(walletInfo['wallet_fee_percent']) + parseFloat(publisherFee) + 1));
-        let bEverUndershot = false;
-        let fees = CalculateAmountToSendForDesiredReceivedAmount(
-            nEstimatedAmountOfWalletFundsReceivedByOtherParty,
-            publisherFee,
-            walletInfo
-        );
-        while (fees.amount != amount && iterations < 10) {
-            if (fees.amount > amount) {
-                if (bEverUndershot) {
-                    fees = CalculateAmountToSendForDesiredReceivedAmount(
-                        nEstimatedAmountOfWalletFundsReceivedByOtherParty - 1,
-                        publisherFee,
-                        walletInfo
-                    );
-                    fees.steam_fee += amount - fees.amount;
-                    fees.fees += amount - fees.amount;
-                    fees.amount = amount;
-                    break;
-                } else {
-                    nEstimatedAmountOfWalletFundsReceivedByOtherParty--;
-                }
-            } else {
-                bEverUndershot = true;
-                nEstimatedAmountOfWalletFundsReceivedByOtherParty++;
-            }
-            fees = CalculateAmountToSendForDesiredReceivedAmount(
-                nEstimatedAmountOfWalletFundsReceivedByOtherParty,
-                publisherFee,
-                walletInfo
-            );
-            iterations++;
-        }
-        // fees.amount should equal the passed in amount
-        return fees;
+        const ppct = publisherFee == null ? parseFloat(walletInfo['wallet_publisher_fee_percent_default'] ?? 0.10) : parseFloat(publisherFee);
+        const nBase = GetItemPriceFromTotal(amount, walletInfo, ppct);
+        return CalculateAmountToSendForDesiredReceivedAmount(nBase, ppct, walletInfo);
     }
 
     // Clamps cur between min and max (inclusive).
@@ -1208,51 +1223,29 @@
         return cur;
     }
 
-    // Strangely named function, it actually works out the fees and buyer price for a seller price
-    // Updated for December 2025 Steam Market rule changes:
-    // - 12 specific currencies now use round instead of floor for fees
-    // - Global minimum fee increased to $0.01 for both Steam fee and publisher fee
-    // Reference: https://steamcommunity.com/groups/community_market/discussions/0/682988196226679356/
     function CalculateAmountToSendForDesiredReceivedAmount(receivedAmount, publisherFee, walletInfo) {
         if (walletInfo == null || !walletInfo['wallet_fee']) {
             return {
+                steam_fee: 0,
+                publisher_fee: 0,
+                fees: 0,
                 amount: receivedAmount
             };
         }
 
-        // Select the appropriate rounding function based on currency.
-        const roundFee = useRound ? Math.round : Math.floor;
+        const ppct = publisherFee == null ? parseFloat(walletInfo['wallet_publisher_fee_percent_default'] ?? 0.10) : parseFloat(publisherFee);
+        const spct = parseFloat(walletInfo['wallet_fee_percent'] ?? 0.05);
 
-        // December 2025 change: Both Steam fee and publisher fee now have a minimum of $0.01.
-        // The wallet_fee_minimum from Steam represents $0.01 in the user's local currency.
-        // Previously, publisher fee minimum was hardcoded to 1 (the smallest currency unit),
-        // but now it should also be at least $0.01 equivalent in local currency.
-        const minFee = walletInfo['wallet_fee_minimum'] || 1;
+        const nBase = ToValidMarketPrice(receivedAmount, walletInfo);
+        const nPubFee = CalculateFee(receivedAmount, ppct, walletInfo);
+        const nSteamFee = CalculateFee(receivedAmount, spct, walletInfo);
+        const nAmountToSend = nBase + nPubFee + nSteamFee;
 
-        publisherFee = publisherFee == null ? 0 : publisherFee;
-
-        // IMPORTANT: Apply rounding/flooring BEFORE comparing with minimum fee.
-        // Correct order per Steam's December 2025 rule changes:
-        // 1. Calculate percentage fee (e.g., 0.05 * receivedAmount)
-        // 2. Add base fee (usually 0)
-        // 3. Apply round/floor based on currency
-        // 4. Compare with minimum fee and take maximum
-        const nSteamFee = Math.max(
-            parseInt(roundFee(receivedAmount * parseFloat(walletInfo['wallet_fee_percent']) + parseInt(walletInfo['wallet_fee_base']))),
-            minFee
-        );
-
-        // Publisher fee: same logic, round/floor first, then compare with minFee
-        const nPublisherFee = publisherFee > 0 ? Math.max(
-            parseInt(roundFee(receivedAmount * publisherFee)),
-            minFee
-        ) : 0;
-        const nAmountToSend = receivedAmount + nSteamFee + nPublisherFee;
         return {
             steam_fee: nSteamFee,
-            publisher_fee: nPublisherFee,
-            fees: nSteamFee + nPublisherFee,
-            amount: parseInt(nAmountToSend)
+            publisher_fee: nPubFee,
+            fees: nPubFee + nSteamFee,
+            amount: nAmountToSend
         };
     }
 
@@ -2302,7 +2295,7 @@
                     ownerActions.append(buttons);
 
                     ownerActions.append(`<div id="sell_button" style="display:flex">
-                        <input id="quick_sell_input" style="background-color: black;color: white;border: transparent;max-width:65px;text-align:center;" type="number" value="${((orderbook.lowest_sell_order || 0) / 100).toFixed(2)}" step="0.01" />&nbsp;
+                        <input id="quick_sell_input" style="background-color: black;color: white;border: transparent;max-width:65px;text-align:center;" type="number" value="${((orderbook.lowest_sell_order || 0) / 100).toFixed(2)}" step="${currencyStep}" />&nbsp;
                         <a class="item_market_action_button item_market_action_button_green quick_sell_custom">
                             <span class="item_market_action_button_edge item_market_action_button_left"></span>
                             <span class="item_market_action_button_contents">➜ Sell</span>
@@ -4005,7 +3998,7 @@
             </div>
             <div style="margin-top:6px;">
                 The value to add to the calculated price (minimum and maximum are respected):&nbsp;
-                <input type="number" step="0.01" id="${SETTING_PRICE_OFFSET}" value=${getSettingWithDefault(SETTING_PRICE_OFFSET)}>
+                <input type="number" step="${currencyStep}" id="${SETTING_PRICE_OFFSET}" value=${getSettingWithDefault(SETTING_PRICE_OFFSET)}>
             </div>
             <div style="margin-top:6px">
                 Use the second lowest sell listing when the lowest sell listing has a low quantity:&nbsp;
@@ -4013,11 +4006,11 @@
             </div>
             <div style="margin-top:6px;">
                 Don't check market listings with prices of and below:&nbsp;
-                <input type="number" step="0.01" id="${SETTING_PRICE_MIN_CHECK_PRICE}" value=${getSettingWithDefault(SETTING_PRICE_MIN_CHECK_PRICE)}>
+                <input type="number" step="${currencyStep}" id="${SETTING_PRICE_MIN_CHECK_PRICE}" value=${getSettingWithDefault(SETTING_PRICE_MIN_CHECK_PRICE)}>
             </div>
             <div style="margin-top:6px;">
                 Don't list market listings with prices of and below:&nbsp;
-                <input type="number" step="0.01" id="${SETTING_PRICE_MIN_LIST_PRICE}" value=${getSettingWithDefault(SETTING_PRICE_MIN_LIST_PRICE)}>
+                <input type="number" step="${currencyStep}" id="${SETTING_PRICE_MIN_LIST_PRICE}" value=${getSettingWithDefault(SETTING_PRICE_MIN_LIST_PRICE)}>
             </div>
             <div style="margin-top:24px">
                 Show price labels in inventory:&nbsp;
@@ -4033,23 +4026,23 @@
             </div>
             <div style="margin-top:24px;">
                 Minimum:&nbsp;
-                <input type="number" step="0.01" id="${SETTING_MIN_NORMAL_PRICE}" value=${getSettingWithDefault(SETTING_MIN_NORMAL_PRICE)}>
+                <input type="number" step="${currencyStep}" id="${SETTING_MIN_NORMAL_PRICE}" value=${getSettingWithDefault(SETTING_MIN_NORMAL_PRICE)}>
                 &nbsp;and maximum:&nbsp;
-                <input type="number" step="0.01" id="${SETTING_MAX_NORMAL_PRICE}" value=${getSettingWithDefault(SETTING_MAX_NORMAL_PRICE)}>
+                <input type="number" step="${currencyStep}" id="${SETTING_MAX_NORMAL_PRICE}" value=${getSettingWithDefault(SETTING_MAX_NORMAL_PRICE)}>
                 &nbsp;price for normal cards
             </div>
             <div style="margin-top:6px;">
                 Minimum:&nbsp;
-                <input type="number" step="0.01" id="${SETTING_MIN_FOIL_PRICE}" value=${getSettingWithDefault(SETTING_MIN_FOIL_PRICE)}>
+                <input type="number" step="${currencyStep}" id="${SETTING_MIN_FOIL_PRICE}" value=${getSettingWithDefault(SETTING_MIN_FOIL_PRICE)}>
                 &nbsp;and maximum:&nbsp;
-                <input type="number" step="0.01" id="${SETTING_MAX_FOIL_PRICE}" value=${getSettingWithDefault(SETTING_MAX_FOIL_PRICE)}>
+                <input type="number" step="${currencyStep}" id="${SETTING_MAX_FOIL_PRICE}" value=${getSettingWithDefault(SETTING_MAX_FOIL_PRICE)}>
                 &nbsp;price for foil cards
             </div>
             <div style="margin-top:6px;">
                 Minimum:&nbsp;
-                <input type="number" step="0.01" id="${SETTING_MIN_MISC_PRICE}" value=${getSettingWithDefault(SETTING_MIN_MISC_PRICE)}>
+                <input type="number" step="${currencyStep}" id="${SETTING_MIN_MISC_PRICE}" value=${getSettingWithDefault(SETTING_MIN_MISC_PRICE)}>
                 &nbsp;and maximum:&nbsp;
-                <input type="number" step="0.01" id="${SETTING_MAX_MISC_PRICE}" value=${getSettingWithDefault(SETTING_MAX_MISC_PRICE)}>
+                <input type="number" step="${currencyStep}" id="${SETTING_MAX_MISC_PRICE}" value=${getSettingWithDefault(SETTING_MAX_MISC_PRICE)}>
                 &nbsp;price for other items
             </div>
             <div style="margin-top:6px;">
