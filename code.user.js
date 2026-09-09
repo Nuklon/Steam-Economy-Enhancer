@@ -2272,11 +2272,13 @@
                     }
 
                     if (orderbook != null && orderbook.lowest_sell_order != null) {
+                        const lowestSellOrder = parseInt(orderbook.lowest_sell_order);
+
                         // Transaction volume must be separable into three or more parts (no matter if equal): valve+publisher+seller.
-                        if (parseInt(orderbook.lowest_sell_order) > 3) {
-                            prices.push(parseInt(orderbook.lowest_sell_order) - 1);
+                        if (lowestSellOrder > 3 * currencyIncrement) {
+                            prices.push(lowestSellOrder - currencyIncrement);
                         }
-                        prices.push(parseInt(orderbook.lowest_sell_order));
+                        prices.push(lowestSellOrder);
                     }
 
                     prices = prices.filter((v, i) => prices.indexOf(v) === i).sort((a, b) => a - b);
@@ -2569,17 +2571,24 @@
                         return callback(false, cachedListings);
                     }
 
-                    const sellPrice = calculateSellPriceBeforeFees(null, orderbook, false, 0, 65535);
+                    const walletTradeMaxBalance = parseInt(market.walletInfo?.wallet_trade_max_balance, 10);
+                    const maxSellPrice = Number.isFinite(walletTradeMaxBalance) && walletTradeMaxBalance > 0
+                        ? walletTradeMaxBalance
+                        : Infinity;
+                    const calculatedSellPrice = calculateSellPriceBeforeFees(null, orderbook, false, 0, Infinity);
+                    const isPriceInfinite = !Number.isFinite(calculatedSellPrice) || calculatedSellPrice > maxSellPrice;
+                    const sellPrice = Math.min(calculatedSellPrice, maxSellPrice);
+                    const priceWithFees = isPriceInfinite ? 0 : market.getPriceIncludingFees(sellPrice);
 
-                    const itemPrice = sellPrice == 65535
+                    const itemPrice = isPriceInfinite
                         ? '∞'
-                        : formatPrice(market.getPriceIncludingFees(sellPrice));
+                        : formatPrice(priceWithFees);
 
                     const elementName = `${(currentPage == PAGE_TRADEOFFER ? '#item' : '#')}${item.appid}_${item.contextid}_${item.id}`;
                     const element = $(elementName);
 
                     $('.inventory_item_price', element).remove();
-                    element.append(`<span class="inventory_item_price price_${sellPrice == 65535 ? 0 : market.getPriceIncludingFees(sellPrice)}">${itemPrice}</span>`);
+                    element.append(`<span class="inventory_item_price price_${priceWithFees}">${itemPrice}</span>`);
 
                     return callback(true, cachedListings);
                 }
