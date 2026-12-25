@@ -4,7 +4,7 @@
 // @namespace    https://github.com/Nuklon
 // @author       Nuklon
 // @license      MIT
-// @version      7.3.2
+// @version      7.4.0
 // @description  Enhances the Steam Inventory and Steam Market.
 // @match        https://steamcommunity.com/id/*/inventory*
 // @match        https://steamcommunity.com/profiles/*/inventory*
@@ -3953,27 +3953,60 @@
             );
         }
 
-        const appendSelectPageButton = () => {
+          const appendSelectPageButton = () => {
             $('#inventory_displaycontrols').append(`<div class="trade_offer_buttons">
+              <div>Select:</div>
               <a class="item_market_action_button item_market_action_button_green select_all">
-                  <span class="item_market_action_button_contents" style="text-transform:none">Select all from page</span>
+                  <span class="item_market_action_button_contents" style="text-transform:none">Everything</span>
+              </a>
+              <a class="item_market_action_button item_market_action_button_green select_page">
+                  <span class="item_market_action_button_contents" style="text-transform:none">This page</span>
               </a>
           </div>`);
 
-            $('.select_all').on('click', '*', () => {
-                $('.inventory_ctn:visible > .inventory_page:visible > .itemHolder:visible').delayedEach(250, (i, it) => {
-                    const item = it.rgItem;
-                    if (item.is_stackable) {
-                        return;
-                    }
+          $('.select_all').on('click', '*', () => {
+              $('.inventory_ctn:visible > .inventory_page > .itemHolder > .item').delayedEach(250, (i, it) => {
+                  const item = it.rgItem;
+                  if (item.is_stackable) {
+                      return;
+                  }
 
-                    if (!item.tradable) {
-                        return;
-                    }
+                  if (!item.tradable) {
+                      return;
+                  }
 
-                    unsafeWindow.MoveItemToTrade(it);
-                });
-            });
+                  unsafeWindow.MoveItemToTrade(it);
+
+                    // If there is no more items on the page, we move to next page.
+                  const itemsOnPage = $('.inventory_ctn:visible > .inventory_page:visible > .itemHolder:visible > .item');
+
+                  if (!itemsOnPage.length) {
+                    unsafeWindow.InventoryNextPage();
+                  }
+             });
+          });
+
+          $('.select_page').on('click', '*', () => {
+              $('.inventory_ctn:visible > .inventory_page:visible > .itemHolder:visible > .item').delayedEach(250, (i, it) => {
+                  const item = it.rgItem;
+                  if (item.is_stackable) {
+                      return;
+                  }
+
+                  if (!item.tradable) {
+                      return;
+                  }
+
+                  unsafeWindow.MoveItemToTrade(it);
+
+                  // If there is no more items on the page, we move to next page.
+                  const itemsOnPage = $('.inventory_ctn:visible > .inventory_page:visible > .itemHolder:visible > .item');
+
+                  if (!itemsOnPage.length) {
+                    unsafeWindow.InventoryNextPage();
+                  }
+              });
+          });
         }
 
         // On counter offers, we need to wait until 'Change offer' is pressed
