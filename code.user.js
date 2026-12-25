@@ -3980,7 +3980,7 @@
                     // If there is no more items on the page, we move to next page.
                   const itemsOnPage = $('.inventory_ctn:visible > .inventory_page:visible > .itemHolder:visible > .item');
 
-                  if(!itemsOnPage.length) {
+                  if (!itemsOnPage.length) {
                     unsafeWindow.InventoryNextPage();
                   }
              });
@@ -4002,7 +4002,7 @@
                   // If there is no more items on the page, we move to next page.
                   const itemsOnPage = $('.inventory_ctn:visible > .inventory_page:visible > .itemHolder:visible > .item');
 
-                  if(!itemsOnPage.length) {
+                  if (!itemsOnPage.length) {
                     unsafeWindow.InventoryNextPage();
                   }
               });
